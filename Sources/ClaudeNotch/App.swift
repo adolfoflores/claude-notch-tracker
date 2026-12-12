@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         withObservationTracking {
             _ = model.isExpanded
             _ = model.expandedDropHeight   // re-sync the click-zone when the session count changes
+            _ = model.wingWidth            // and when the pill widens for the Maxios Lab accounts
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

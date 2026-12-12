@@ -518,6 +518,29 @@ final class AppModel {
         }
     }
 
+    /// Maxios Lab build: while a server account is selected, the closed pill shows all four.
+    var labMode: Bool { selectedProvider.isMaxiosLab }
+    /// Width of each side of the closed pill: two account chips per side in Maxios Lab mode.
+    var wingWidth: CGFloat { labMode ? 118 : 56 }
+    func labSnapshot(_ provider: UsageProviderID) -> ProviderUsageSnapshot {
+        labSnapshots[provider] ?? .unavailable(provider)
+    }
+    /// A chip in the closed pill: opens that account's card, or closes it when it is the one open.
+    func openLab(_ provider: UsageProviderID) {
+        if isExpanded, selectedProvider == provider {
+            isExpanded = false
+        } else {
+            selectProvider(provider)
+            isExpanded = true
+        }
+    }
+    /// Swipe on an open card: the next (+1) or previous (-1) account, wrapping.
+    func stepLab(_ delta: Int) {
+        let all = UsageProviderID.maxiosLab
+        guard let i = all.firstIndex(of: selectedProvider) else { return }
+        selectProvider(all[(i + delta + all.count) % all.count])
+    }
+
     /// One request fills all four Maxios Lab accounts, so it runs whenever any of them is polled.
     func fetchLabUsage() {
         guard !isPaused, UsageProviderID.maxiosLab.contains(where: { isPolled($0) }) else { return }

@@ -17,6 +17,15 @@ enum UsageProviderID: String, CaseIterable, Identifiable, Sendable {
 
     static let maxiosLab: [UsageProviderID] = [.labUltra, .labSecundaria, .labTemporal, .labCodex]
     var isMaxiosLab: Bool { Self.maxiosLab.contains(self) }
+    var labShortName: String {
+        switch self {
+        case .labUltra: "Ultra"
+        case .labSecundaria: "Secundaria"
+        case .labTemporal: "Temporal"
+        case .labCodex: "Codex"
+        default: displayName
+        }
+    }
     /// The account's id in the server's JSON.
     var labAccountID: String? {
         switch self {
@@ -149,6 +158,9 @@ struct ProviderUsageSnapshot: Equatable, Sendable {
     var renewsAt: Date?
     var source: String?
     var fetchedAt: Date?
+    /// When the numbers were actually read at their source, if that differs from `fetchedAt`
+    /// (Maxios Lab reads each account every few minutes and serves the last good reading).
+    var readAt: Date?
     var statusMessage: String?
     /// Replaces the closed pill's percent + ring (DeepSeek's balance + pricing phase).
     var pill: UsagePill?

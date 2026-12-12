@@ -25,6 +25,8 @@ private struct LabAccount: Decodable {
     let limites: [LabLimit]
     let datos: [LabStat]
     let error: String?
+    let aviso: String?
+    let leido_en: String?
 }
 
 private struct LabLimit: Decodable {
@@ -77,11 +79,6 @@ actor MaxiosLabUsageProvider {
 
     private static func map(_ response: LabResponse, now: Date) -> [UsageProviderID: ProviderUsageSnapshot] {
         var out: [UsageProviderID: ProviderUsageSnapshot] = [:]
-        // Page 2 of every account card: a one-line summary of the other accounts.
-        let summary = response.cuentas.map { account in
-            UsageSessionMetric(id: account.id, name: summaryLine(account), cost: nil, tokens: nil,
-                               last: now)
-        }
         for account in response.cuentas {
             guard let provider = UsageProviderID.maxiosLab.first(where: { $0.labAccountID == account.id })
             else { continue }
@@ -90,31 +87,17 @@ actor MaxiosLabUsageProvider {
                 UsageLimitMetric(id: $0.id, label: $0.etiqueta, usedFraction: $0.usado,
                                  resetsAt: $0.reinicia.flatMap(parseDate))
             }
-            var stats = [UsageStatMetric(id: "cuenta", label: "cuenta", value: account.nombre,
-                                         subtitle: [account.plan, "Maxios Lab"]
-                                             .compactMap { $0 }.joined(separator: " · "))]
-            stats += account.datos.map {
+            snapshot.stats = account.datos.map {
                 UsageStatMetric(id: $0.id, label: $0.etiqueta, value: $0.valor, subtitle: $0.sub)
             }
-            snapshot.stats = stats
             snapshot.planName = account.plan
             snapshot.source = "Maxios Lab"
             snapshot.fetchedAt = now
-            snapshot.statusMessage = account.error
-            snapshot.sessionsTitle = "las otras cuentas"
-            snapshot.sessions = summary.filter { $0.id != account.id }
+            snapshot.readAt = account.leido_en.flatMap(parseDate)
+            snapshot.statusMessage = account.error ?? account.aviso
             out[provider] = snapshot
         }
         return out
-    }
-
-    private static func summaryLine(_ account: LabAccount) -> String {
-        if account.error != nil { return "\(account.nombre): sin lectura" }
-        let parts = account.limites.map { limit -> String in
-            let pct = limit.usado.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
-            return "\(limit.etiqueta) \(pct)"
-        }
-        return "\(account.nombre): " + parts.joined(separator: " · ")
     }
 
     private static func parseDate(_ text: String) -> Date? {

@@ -25,7 +25,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
 PUERTO = int(os.environ.get("USOS_PUERTO", "8091"))
-CACHE_S = 50  # la app consulta cada 60 s; varias Macs no multiplican las llamadas
 
 CUENTAS = [
     {"id": "ultra", "nombre": "Ultra", "tipo": "claude", "dir": f"{HOME}/.claude"},
@@ -35,6 +34,10 @@ CUENTAS = [
 ]
 
 PLANES = {"max": "Max", "pro": "Pro", "plus": "Plus", "team": "Team", "enterprise": "Enterprise", "free": "Free"}
+
+
+class Aviso(Exception):
+    """Un problema conocido de la cuenta, con su mensaje para la tarjeta."""
 
 
 def _get(url, headers):
@@ -53,7 +56,7 @@ def leer_claude(c):
     cred = json.load(open(f"{c['dir']}/.credentials.json"))["claudeAiOauth"]
     plan = PLANES.get(cred.get("subscriptionType") or "", cred.get("subscriptionType"))
     if cred.get("expiresAt", 0) / 1000 < time.time():
-        return {"plan": plan, "error": "Sesión vencida: se renueva al usar la cuenta"}
+        raise Aviso("Sesión vencida: se renueva al usar la cuenta")
     j = _get("https://api.anthropic.com/api/oauth/usage", {
         "Authorization": f"Bearer {cred['accessToken']}",
         "anthropic-beta": "oauth-2025-04-20",
@@ -93,7 +96,7 @@ def leer_claude(c):
 def leer_codex(c):
     tokens = json.load(open(f"{c['dir']}/auth.json")).get("tokens") or {}
     if not tokens.get("access_token"):
-        return {"error": "Codex sin sesión de ChatGPT"}
+        raise Aviso("Codex sin sesión de ChatGPT")
     j = _get("https://chatgpt.com/backend-api/wham/usage", {
         "Authorization": f"Bearer {tokens['access_token']}",
         "ChatGPT-Account-Id": tokens.get("account_id", ""),
@@ -124,37 +127,72 @@ def leer_codex(c):
 
 
 def leer(c):
-    base = {"id": c["id"], "nombre": c["nombre"], "tipo": c["tipo"], "plan": None,
-            "limites": [], "datos": [], "error": None}
-    try:
-        base.update(leer_claude(c) if c["tipo"] == "claude" else leer_codex(c))
-    except FileNotFoundError:
-        base["error"] = "Cuenta sin sesión en el servidor"
-    except urllib.error.HTTPError as e:
-        base["error"] = "Sesión rechazada (401)" if e.code == 401 else f"Error del servicio ({e.code})"
-    except Exception as e:  # red caída, JSON raro…
-        base["error"] = f"No se pudo leer: {type(e).__name__}"
-    return base
+    """Una lectura nueva de la cuenta, o lanza la excepción tal cual."""
+    return leer_claude(c) if c["tipo"] == "claude" else leer_codex(c)
 
 
-_cache = {"en": 0.0, "cuerpo": b""}
+# El endpoint de uso de Anthropic da 429 si se le pregunta cada minuto, así que cada cuenta
+# se lee por su cuenta y espaciada, y se sirve siempre la última lectura buena.
+CADA_S = {"claude": 300, "codex": 120}
+ESPERA_429_S = (600, 1200, 1800)
+
+_estado = {c["id"]: {"bueno": None, "leido_en": None, "error": None, "fallos": 0, "siguiente": 0.0}
+           for c in CUENTAS}
 _candado = threading.Lock()
 
 
+def _ciclo(c, desfase):
+    time.sleep(desfase)
+    st = _estado[c["id"]]
+    while True:
+        try:
+            dato = leer(c)
+            with _candado:
+                st.update(bueno=dato, leido_en=time.time(), error=None, fallos=0)
+            espera = CADA_S[c["tipo"]]
+        except Exception as e:
+            if isinstance(e, Aviso):
+                msg = str(e)
+            elif isinstance(e, FileNotFoundError):
+                msg = "Cuenta sin sesión en el servidor"
+            elif isinstance(e, urllib.error.HTTPError):
+                msg = {401: "Sesión rechazada (401)", 429: "Anthropic pidió esperar (429)"}.get(
+                    e.code, f"Error del servicio ({e.code})")
+            else:
+                msg = f"No se pudo leer: {type(e).__name__}"
+            with _candado:
+                st["fallos"] += 1
+                st["error"] = msg
+            print(f"{c['id']}: {msg}", flush=True)
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                espera = ESPERA_429_S[min(st["fallos"], len(ESPERA_429_S)) - 1]
+            else:
+                espera = 120
+        time.sleep(espera)
+
+
 def respuesta():
+    cuentas = []
     with _candado:
-        if time.time() - _cache["en"] > CACHE_S:
-            hilos, resultados = [], [None] * len(CUENTAS)
-            for i, c in enumerate(CUENTAS):
-                t = threading.Thread(target=lambda i=i, c=c: resultados.__setitem__(i, leer(c)))
-                t.start()
-                hilos.append(t)
-            for t in hilos:
-                t.join()
-            cuerpo = {"generado": datetime.now(timezone.utc).isoformat(), "cuentas": resultados}
-            _cache["cuerpo"] = json.dumps(cuerpo, ensure_ascii=False).encode()
-            _cache["en"] = time.time()
-        return _cache["cuerpo"]
+        for c in CUENTAS:
+            st = _estado[c["id"]]
+            cuenta = {"id": c["id"], "nombre": c["nombre"], "tipo": c["tipo"], "plan": None,
+                      "limites": [], "datos": [], "error": None, "aviso": None, "leido_en": None}
+            if st["bueno"]:
+                # Lo último que se leyó bien, aunque la lectura más reciente haya fallado.
+                cuenta.update(st["bueno"])
+                cuenta["leido_en"] = datetime.fromtimestamp(st["leido_en"], timezone.utc).isoformat()
+                cuenta["aviso"] = st["error"]
+            else:
+                cuenta["error"] = st["error"] or "Leyendo…"
+            cuentas.append(cuenta)
+    cuerpo = {"generado": datetime.now(timezone.utc).isoformat(), "cuentas": cuentas}
+    return json.dumps(cuerpo, ensure_ascii=False).encode()
+
+
+def arrancar():
+    for i, c in enumerate(CUENTAS):
+        threading.Thread(target=_ciclo, args=(c, i * 20), daemon=True).start()
 
 
 class Manejador(BaseHTTPRequestHandler):
@@ -176,6 +214,11 @@ class Manejador(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if "--una-vez" in sys.argv:
-        print(json.dumps(json.loads(respuesta()), ensure_ascii=False, indent=1))
+        for c in CUENTAS:
+            try:
+                print(c["id"], json.dumps(leer(c), ensure_ascii=False))
+            except Exception as e:
+                print(c["id"], "error:", e)
         sys.exit(0)
+    arrancar()
     ThreadingHTTPServer(("127.0.0.1", PUERTO), Manejador).serve_forever()

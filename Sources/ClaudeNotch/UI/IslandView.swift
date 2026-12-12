@@ -30,7 +30,7 @@ struct IslandView: View {
     /// The sessions block flips between today's active sessions and all-time top projects on tap.
     @State private var showAllTime = false
 
-    private let wing: CGFloat = 56
+    private var wing: CGFloat { model.wingWidth }
     private let iconSize: CGFloat = 18
     private let edgeInset: CGFloat = 12   // keeps content off the pill's flared edges
     private var dropHeight: CGFloat { model.expandedDropHeight }
@@ -170,7 +170,11 @@ struct IslandView: View {
 
     // MARK: closed row
 
-    private var notchRow: some View {
+    @ViewBuilder private var notchRow: some View {
+        if model.labMode { labRow } else { classicRow }
+    }
+
+    private var classicRow: some View {
         HStack(spacing: 0) {
             providerIcon
                 .id(model.selectedProvider)          // cross-fades on a provider switch
@@ -283,7 +287,11 @@ struct IslandView: View {
     private var contentWidth: CGFloat { closedWidth - edgeInset * 2 }
     private var pagerHeight: CGFloat { dropHeight - 29 }   // leaves room for the dots + padding
 
-    private var dropDown: some View {
+    @ViewBuilder private var dropDown: some View {
+        if model.labMode { labDropDown } else { classicDropDown }
+    }
+
+    private var classicDropDown: some View {
         VStack(spacing: 6) {
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
@@ -634,6 +642,167 @@ struct IslandView: View {
         case .ok: return .white
         case .warn: return Color(red: 0.96, green: 0.70, blue: 0.20)
         case .critical: return Color(red: 0.92, green: 0.34, blue: 0.34)
+        }
+    }
+
+    // MARK: Maxios Lab — four accounts at a glance, one card at a time
+
+    /// Closed: Ultra and Secundaria left of the camera, Temporal and Codex right of it.
+    private var labRow: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 4) { labChip(.labUltra); labChip(.labSecundaria) }
+                .frame(width: wing, height: closedH)
+            Color.clear.frame(width: gap, height: closedH)
+            HStack(spacing: 4) { labChip(.labTemporal); labChip(.labCodex) }
+                .frame(width: wing, height: closedH)
+        }
+        .padding(.horizontal, edgeInset)
+    }
+
+    /// The pill's number for an account: its tightest limit, the one that would stop it first.
+    private func labHeadline(_ s: ProviderUsageSnapshot) -> Double? {
+        s.limits.compactMap(\.usedFraction).max()
+    }
+
+    private func labChip(_ p: UsageProviderID) -> some View {
+        let s = model.labSnapshot(p)
+        let used = labHeadline(s)
+        let open = expanded && model.selectedProvider == p
+        return HStack(spacing: 3) {
+            labIcon(p, size: 10)
+            Text(used.map(Fmt.pct) ?? "—")
+                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(used.map(labColor) ?? .white.opacity(0.4))
+                .lineLimit(1).fixedSize()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 7)
+            .fill(Color.white.opacity(open ? 0.16 : 0))
+            .padding(.vertical, 5))
+        .opacity(s.limits.isEmpty || model.isPaused ? 0.5 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture { model.openLab(p) }
+        .help("\(p.labShortName)" + (s.statusMessage.map { " · \($0)" } ?? ""))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(p.labShortName)
+        .accessibilityValue(used.map(Fmt.pct) ?? "sin lectura")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Green until 60 %, amber to 85 %, red past it: a chip has no ring, so the colour carries it.
+    private func labColor(_ used: Double) -> Color {
+        used >= 0.85 ? color(.critical) : used >= 0.6 ? color(.warn) : color(.ok)
+    }
+
+    @ViewBuilder private func labIcon(_ p: UsageProviderID, size: CGFloat) -> some View {
+        if p == .labCodex, let icon = Self.codexIcon {
+            Image(nsImage: icon).resizable().scaledToFit()
+                .frame(width: size + 1, height: size + 1).opacity(0.85)
+        } else {
+            Image(systemName: p.systemImage)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+        }
+    }
+
+    /// Open: a tab per account on top, the selected account's card below. Swipe or tap a tab
+    /// to go through them one by one.
+    private var labDropDown: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(UsageProviderID.maxiosLab) { p in labTab(p) }
+            }
+            .frame(height: 22)
+            labCard
+                .id(model.selectedProvider)
+                .transition(.opacity)
+                .frame(width: contentWidth, height: dropHeight - 47, alignment: .top)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 12).onEnded { labSwipe($0.translation.width) })
+                .background(TrackpadSwipeReader(onChange: { _ in }, onEnd: labSwipe))
+        }
+        .padding(.horizontal, edgeInset).padding(.top, 6).padding(.bottom, 9)
+        .animation(.easeInOut(duration: 0.2), value: model.selectedProvider)
+    }
+
+    private func labSwipe(_ translation: CGFloat) {
+        if translation < -40 { model.stepLab(1) } else if translation > 40 { model.stepLab(-1) }
+    }
+
+    private func labTab(_ p: UsageProviderID) -> some View {
+        let selected = model.selectedProvider == p
+        let used = labHeadline(model.labSnapshot(p))
+        return HStack(spacing: 4) {
+            labIcon(p, size: 9)
+            Text(p.labShortName).font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                .lineLimit(1).minimumScaleFactor(0.8)
+            if let used {
+                Circle().fill(labColor(used)).frame(width: 5, height: 5)
+            }
+        }
+        .foregroundStyle(.white.opacity(selected ? 0.95 : 0.5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Capsule().fill(Color.white.opacity(selected ? 0.14 : 0.04)))
+        .contentShape(Capsule())
+        .onTapGesture { model.selectProvider(p) }
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var labCard: some View {
+        let s = provider
+        return VStack(spacing: 8) {
+            if s.limits.isEmpty {
+                Spacer(minLength: 0)
+                Text(s.provider.labShortName)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+                Text(s.statusMessage ?? "Esperando la primera lectura")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+                    .multilineTextAlignment(.center).lineLimit(2)
+                Spacer(minLength: 0)
+            } else {
+                LazyVGrid(columns: [.init(.flexible(), spacing: 8), .init(.flexible(), spacing: 8)],
+                          spacing: 8) {
+                    ForEach(Array(s.limits.prefix(4))) { m in
+                        labLimitTile(m)
+                    }
+                    ForEach(Array(s.stats.prefix(max(0, 4 - s.limits.count)))) { m in
+                        tile(m.label, m.value, height: .compact, sub: m.subtitle, tint: m.tint)
+                    }
+                }
+                .opacity(model.isStale ? 0.55 : 1)
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    Text([s.planName, s.readAt.map { "leído hace \(Fmt.ago($0))" }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .foregroundStyle(.white.opacity(0.4))
+                    Spacer(minLength: 4)
+                    if let message = model.isStale ? "Sin conexión con Maxios Lab" : s.statusMessage {
+                        Text(message).foregroundStyle(color(.warn))
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                .font(.system(size: 10))
+            }
+        }
+    }
+
+    /// A limit tile with a thin bar under the number, coloured like the chips.
+    private func labLimitTile(_ m: UsageLimitMetric) -> some View {
+        tileBox {
+            Text(m.label).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+            Text(m.usedFraction.map(Fmt.pct) ?? "—")
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(.white)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(labColor(m.usedFraction ?? 0))
+                        .frame(width: max(3, g.size.width * (m.usedFraction ?? 0)))
+                }
+            }
+            .frame(height: 3)
+            Text(m.resetsAt.map { "reinicia en \(Fmt.until($0))" } ?? "sin reinicio pendiente")
+                .font(.system(size: 9.5)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
         }
     }
 
