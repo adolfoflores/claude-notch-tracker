@@ -664,28 +664,81 @@ struct IslandView: View {
         s.limits.compactMap(\.usedFraction).max()
     }
 
+    /// Outer ring: the short window (5 hours), or for an account without one (Ultra) its other
+    /// weekly cap (Fable). Inner ring: the account-wide week.
+    private func labRings(_ s: ProviderUsageSnapshot) -> (outer: UsageLimitMetric?, inner: UsageLimitMetric?) {
+        let isWeekAll: (UsageLimitMetric) -> Bool = {
+            $0.id.hasPrefix("weekly_all") || $0.id == "secondary_window"
+        }
+        let short = s.limits.first { $0.id.hasPrefix("session") || $0.id == "primary_window" }
+        return (short ?? s.limits.first { !isWeekAll($0) }, s.limits.first(where: isWeekAll))
+    }
+
+    /// From 85 % a limit is close enough that when it frees up matters more than the percent.
+    private func labUrgent(_ s: ProviderUsageSnapshot) -> UsageLimitMetric? {
+        s.limits.filter { ($0.usedFraction ?? 0) >= 0.85 && $0.resetsAt != nil }
+            .max { ($0.usedFraction ?? 0) < ($1.usedFraction ?? 0) }
+    }
+
+    /// "2h10" / "45m" / "3d" — short enough for a chip.
+    private func labCountdown(_ date: Date, now: Date) -> String {
+        let s = max(0, Int(date.timeIntervalSince(now)))
+        let d = s / 86_400, h = (s % 86_400) / 3600, m = (s % 3600) / 60
+        if d > 0 { return "\(d)d\(h > 0 ? "\(h)h" : "")" }
+        if h > 0 { return "\(h)h\(String(format: "%02d", m))" }
+        return "\(m)m"
+    }
+
+    /// Hover text: every limit with its percent and when it resets.
+    private func labTooltip(_ p: UsageProviderID, _ s: ProviderUsageSnapshot) -> String {
+        var lines = [p.labShortName + (s.planName.map { " · \($0)" } ?? "")]
+        for m in s.limits {
+            let pct = m.usedFraction.map(Fmt.pct) ?? "—"
+            lines.append("\(m.label): \(pct)" + (m.resetsAt.map { " · reinicia en \(Fmt.until($0))" } ?? ""))
+        }
+        if let message = s.statusMessage { lines.append(message) }
+        return lines.joined(separator: "\n")
+    }
+
     private func labChip(_ p: UsageProviderID) -> some View {
         let s = model.labSnapshot(p)
         let used = labHeadline(s)
+        let rings = labRings(s)
         let open = expanded && model.selectedProvider == p
-        return HStack(spacing: 3) {
-            labIcon(p, size: 10)
-            Text(used.map(Fmt.pct) ?? "—")
-                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(used.map(labColor) ?? .white.opacity(0.4))
-                .lineLimit(1).fixedSize()
+        return TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            HStack(spacing: 4) {
+                ZStack {
+                    LabDualRing(outer: rings.outer?.usedFraction, inner: rings.inner?.usedFraction,
+                                color: labColor)
+                    labIcon(p, size: 6)
+                }
+                .frame(width: 17, height: 17)
+                if let urgent = labUrgent(s), let reset = urgent.resetsAt {
+                    HStack(spacing: 1) {
+                        Image(systemName: "timer").font(.system(size: 8, weight: .bold))
+                        Text(labCountdown(reset, now: timeline.date))
+                            .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                    }
+                    .foregroundStyle(color(.critical)).lineLimit(1).fixedSize()
+                } else {
+                    Text(used.map(Fmt.pct) ?? "—")
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(used.map(labColor) ?? .white.opacity(0.4))
+                        .lineLimit(1).fixedSize()
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 7)
             .fill(Color.white.opacity(open ? 0.16 : 0))
-            .padding(.vertical, 5))
+            .padding(.vertical, 4))
         .opacity(s.limits.isEmpty || model.isPaused ? 0.5 : 1)
         .contentShape(Rectangle())
         .onTapGesture { model.openLab(p) }
-        .help("\(p.labShortName)" + (s.statusMessage.map { " · \($0)" } ?? ""))
+        .help(labTooltip(p, s))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(p.labShortName)
-        .accessibilityValue(used.map(Fmt.pct) ?? "sin lectura")
+        .accessibilityValue(labTooltip(p, s))
         .accessibilityAddTraits(.isButton)
     }
 
@@ -814,5 +867,33 @@ struct IslandView: View {
         case .warn: return Color(red: 0.96, green: 0.70, blue: 0.20)
         case .critical: return Color(red: 0.92, green: 0.34, blue: 0.34)
         }
+    }
+}
+
+/// Two concentric progress rings, Apple Watch style: outer = short window, inner = the week.
+private struct LabDualRing: View {
+    let outer: Double?
+    let inner: Double?
+    let color: (Double) -> Color
+
+    var body: some View {
+        ZStack {
+            ring(outer, inset: 0)
+            ring(inner, inset: 3.5)
+        }
+    }
+
+    @ViewBuilder private func ring(_ value: Double?, inset: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.16), lineWidth: 2)
+            if let value {
+                Circle()
+                    .trim(from: 0, to: max(0.001, min(1, value)))
+                    .stroke(color(value), style: .init(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeInOut(duration: 0.5), value: value)
+            }
+        }
+        .padding(inset)
     }
 }
