@@ -27,9 +27,13 @@ HOME = os.path.expanduser("~")
 PUERTO = int(os.environ.get("USOS_PUERTO", "8091"))
 
 CUENTAS = [
-    {"id": "ultra", "nombre": "Ultra", "tipo": "claude", "dir": f"{HOME}/.claude"},
-    {"id": "secundaria", "nombre": "Secundaria", "tipo": "claude", "dir": f"{HOME}/.claude-secundaria"},
-    {"id": "temporal", "nombre": "Temporal", "tipo": "claude", "dir": f"{HOME}/.claude-temporal"},
+    # `config`: el .claude.json del perfil, donde Claude Code deja su última lectura del uso.
+    {"id": "ultra", "nombre": "Ultra", "tipo": "claude", "dir": f"{HOME}/.claude",
+     "config": f"{HOME}/.claude.json"},
+    {"id": "secundaria", "nombre": "Secundaria", "tipo": "claude", "dir": f"{HOME}/.claude-secundaria",
+     "config": f"{HOME}/.claude-secundaria/.claude.json"},
+    {"id": "temporal", "nombre": "Temporal", "tipo": "claude", "dir": f"{HOME}/.claude-temporal",
+     "config": f"{HOME}/.claude-temporal/.claude.json"},
     {"id": "codex", "nombre": "Codex", "tipo": "codex", "dir": f"{HOME}/.codex"},
 ]
 
@@ -52,16 +56,23 @@ def _dinero(minor, exponente=2, moneda="USD"):
     return f"{simbolo}{valor:,.2f}"
 
 
-def leer_claude(c):
-    cred = json.load(open(f"{c['dir']}/.credentials.json"))["claudeAiOauth"]
-    plan = PLANES.get(cred.get("subscriptionType") or "", cred.get("subscriptionType"))
-    if cred.get("expiresAt", 0) / 1000 < time.time():
-        raise Aviso("Sesión vencida: se renueva al usar la cuenta")
-    j = _get("https://api.anthropic.com/api/oauth/usage", {
-        "Authorization": f"Bearer {cred['accessToken']}",
-        "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "maxioslab-usos",
-    })
+CACHE_FRESCA_S = 600          # la caché de Claude Code se usa tal cual si tiene menos de esto
+ESPERA_429_S = (600, 1200, 1800)
+_api = {}                     # por cuenta: {"no_antes": ts, "fallos": n}
+
+
+def _cache_claude(c):
+    """La última lectura que Claude Code guardó del uso (`cachedUsageUtilization`)."""
+    try:
+        cache = json.load(open(c["config"])).get("cachedUsageUtilization") or {}
+    except (OSError, ValueError):
+        return None
+    if not cache.get("utilization") or not cache.get("fetchedAtMs"):
+        return None
+    return cache["utilization"], cache["fetchedAtMs"] / 1000
+
+
+def _mapear_claude(j, plan):
     limites = []
     for i, l in enumerate(j.get("limits") or []):
         kind = l.get("kind")
@@ -91,6 +102,40 @@ def leer_claude(c):
             "sub": "de " + _dinero(tope["amount_minor"], tope.get("exponent", 2), tope.get("currency")),
         })
     return {"plan": plan, "limites": limites, "datos": datos}
+
+
+def leer_claude(c):
+    """(dato, leído_en). Primero la caché de Claude Code, que no gasta consultas; la API de
+    Anthropic solo si la caché es vieja, y nunca antes de que pase la espera tras un 429."""
+    cred = json.load(open(f"{c['dir']}/.credentials.json"))["claudeAiOauth"]
+    plan = PLANES.get(cred.get("subscriptionType") or "", cred.get("subscriptionType"))
+    cache = _cache_claude(c)
+    if cache and time.time() - cache[1] < CACHE_FRESCA_S:
+        return _mapear_claude(cache[0], plan), cache[1]
+    api = _api.setdefault(c["id"], {"no_antes": 0.0, "fallos": 0})
+    if time.time() < api["no_antes"] or cred.get("expiresAt", 0) / 1000 < time.time():
+        if cache:
+            return _mapear_claude(cache[0], plan), cache[1]
+        if time.time() < api["no_antes"]:
+            raise Aviso("Anthropic pidió esperar (429)")
+        raise Aviso("Sesión vencida: se renueva al usar la cuenta")
+    try:
+        j = _get("https://api.anthropic.com/api/oauth/usage", {
+            "Authorization": f"Bearer {cred['accessToken']}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "maxioslab-usos",
+        })
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            api["fallos"] += 1
+            api["no_antes"] = time.time() + ESPERA_429_S[min(api["fallos"], len(ESPERA_429_S)) - 1]
+            print(f"{c['id']}: 429, sin consultar la API hasta dentro de "
+                  f"{round((api['no_antes'] - time.time()) / 60)} min", flush=True)
+            if cache:
+                return _mapear_claude(cache[0], plan), cache[1]
+        raise
+    api["fallos"] = 0
+    return _mapear_claude(j, plan), time.time()
 
 
 def leer_codex(c):
@@ -123,18 +168,17 @@ def leer_codex(c):
     if credits.get("has_credits") and credits.get("balance") not in (None, "0"):
         datos.append({"id": "creditos", "etiqueta": "Créditos", "valor": str(credits["balance"]), "sub": None})
     plan = j.get("plan_type")
-    return {"plan": PLANES.get(plan or "", plan), "limites": limites, "datos": datos}
+    return {"plan": PLANES.get(plan or "", plan), "limites": limites, "datos": datos}, time.time()
 
 
 def leer(c):
-    """Una lectura nueva de la cuenta, o lanza la excepción tal cual."""
+    """(dato, leído_en) de la cuenta, o lanza la excepción tal cual."""
     return leer_claude(c) if c["tipo"] == "claude" else leer_codex(c)
 
 
 # El endpoint de uso de Anthropic da 429 si se le pregunta cada minuto, así que cada cuenta
 # se lee por su cuenta y espaciada, y se sirve siempre la última lectura buena.
-CADA_S = {"claude": 300, "codex": 120}
-ESPERA_429_S = (600, 1200, 1800)
+CADA_S = {"claude": 60, "codex": 120}   # leer la caché de Claude Code no cuesta nada
 
 _estado = {c["id"]: {"bueno": None, "leido_en": None, "error": None, "fallos": 0, "siguiente": 0.0}
            for c in CUENTAS}
@@ -146,9 +190,9 @@ def _ciclo(c, desfase):
     st = _estado[c["id"]]
     while True:
         try:
-            dato = leer(c)
+            dato, leido_en = leer(c)
             with _candado:
-                st.update(bueno=dato, leido_en=time.time(), error=None, fallos=0)
+                st.update(bueno=dato, leido_en=leido_en, error=None, fallos=0)
             espera = CADA_S[c["tipo"]]
         except Exception as e:
             if isinstance(e, Aviso):
@@ -164,10 +208,7 @@ def _ciclo(c, desfase):
                 st["fallos"] += 1
                 st["error"] = msg
             print(f"{c['id']}: {msg}", flush=True)
-            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
-                espera = ESPERA_429_S[min(st["fallos"], len(ESPERA_429_S)) - 1]
-            else:
-                espera = 120
+            espera = 120
         time.sleep(espera)
 
 
@@ -216,7 +257,8 @@ if __name__ == "__main__":
     if "--una-vez" in sys.argv:
         for c in CUENTAS:
             try:
-                print(c["id"], json.dumps(leer(c), ensure_ascii=False))
+                dato, leido_en = leer(c)
+                print(c["id"], round(time.time() - leido_en), "s", json.dumps(dato, ensure_ascii=False)[:120])
             except Exception as e:
                 print(c["id"], "error:", e)
         sys.exit(0)
