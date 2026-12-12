@@ -1,6 +1,12 @@
 import Foundation
 
 enum UsageProviderID: String, CaseIterable, Identifiable, Sendable {
+    // Maxios Lab: accounts read from the home server (see MaxiosLabUsageProvider). First, so
+    // they lead the icon-click cycle and the Provider menu.
+    case labUltra = "lab-ultra"
+    case labSecundaria = "lab-secundaria"
+    case labTemporal = "lab-temporal"
+    case labCodex = "lab-codex"
     case claude
     case codex
     case antigravity
@@ -9,10 +15,27 @@ enum UsageProviderID: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    static let maxiosLab: [UsageProviderID] = [.labUltra, .labSecundaria, .labTemporal, .labCodex]
+    var isMaxiosLab: Bool { Self.maxiosLab.contains(self) }
+    /// The account's id in the server's JSON.
+    var labAccountID: String? {
+        switch self {
+        case .labUltra: "ultra"
+        case .labSecundaria: "secundaria"
+        case .labTemporal: "temporal"
+        case .labCodex: "codex"
+        default: nil
+        }
+    }
+
     var displayName: String {
         switch self {
-        case .claude: "Claude"
-        case .codex: "Codex"
+        case .labUltra: "Claude Ultra"
+        case .labSecundaria: "Claude Secundaria"
+        case .labTemporal: "Claude Temporal"
+        case .labCodex: "Codex (Maxios Lab)"
+        case .claude: "Claude (esta Mac)"
+        case .codex: "Codex (esta Mac)"
         case .antigravity: "Antigravity"
         case .deepseek: "DeepSeek"
         case .opencodeGo: "opencode-go"
@@ -22,6 +45,8 @@ enum UsageProviderID: String, CaseIterable, Identifiable, Sendable {
     /// Shown when the user selects a provider this Mac has no install of.
     var setupHint: String {
         switch self {
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex:
+            "Se lee de Maxios Lab por Tailscale"
         case .claude: "Sign in to Claude to see usage here"
         case .codex: "Install the Codex CLI to track usage here"
         case .antigravity: "Install the Antigravity CLI to track usage here"
@@ -32,6 +57,10 @@ enum UsageProviderID: String, CaseIterable, Identifiable, Sendable {
 
     var systemImage: String {
         switch self {
+        case .labUltra: "crown.fill"
+        case .labSecundaria: "person.fill"
+        case .labTemporal: "hourglass"
+        case .labCodex: "terminal.fill"
         case .claude: "sparkles"
         case .codex: "terminal.fill"
         case .antigravity: "mountain.2.fill"

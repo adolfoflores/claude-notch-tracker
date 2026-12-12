@@ -8,12 +8,13 @@ final class AppModel {
     private(set) var antigravitySnapshot: ProviderUsageSnapshot = .unavailable(.antigravity)
     private(set) var deepseekSnapshot: ProviderUsageSnapshot = .unavailable(.deepseek)
     private(set) var opencodeGoSnapshot: ProviderUsageSnapshot = .unavailable(.opencodeGo)
+    private(set) var labSnapshots: [UsageProviderID: ProviderUsageSnapshot] = [:]
     /// The stored choice, or Claude. Note this is the *saved* preference: `start()` may show a
     /// different provider when the saved one isn't installed, without overwriting this, so the
     /// choice comes back if the tool is reinstalled.
     private(set) var selectedProvider = UsageProviderID(
         rawValue: UserDefaults.standard.string(forKey: "selectedProvider") ?? ""
-    ) ?? .claude
+    ) ?? .labUltra
     /// Projects worked in today with their spend (from the logs), most-recently-active first.
     var sessionsToday: [ProjectUsage] { snapshot.projectsToday }
     var isExpanded = false {
@@ -63,6 +64,7 @@ final class AppModel {
     private let antigravityProvider = AntigravityUsageProvider()
     private let opencodeGoProvider = OpencodeGoUsageProvider()
     private let deepseekProvider = DeepSeekUsageProvider()
+    private let labProvider = MaxiosLabUsageProvider()
     private let lifetimeScanner = LifetimeScanner()
     private var watcher: LogWatcher?
     private var ticker: Timer?
@@ -144,6 +146,8 @@ final class AppModel {
         // No limit to run into: peak hours, which bill double, are what quicken the icon.
         case .deepseek: deepseekSnapshot.pill?.tint == .warn ? 0.6 : 0
         case .opencodeGo: opencodeGoSnapshot.maximumUsage
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex:
+            labSnapshots[selectedProvider]?.maximumUsage ?? 0
         }
     }
 
@@ -195,6 +199,8 @@ final class AppModel {
         case .antigravity: snapshot = antigravitySnapshot
         case .deepseek: snapshot = deepseekSnapshot
         case .opencodeGo: snapshot = opencodeGoSnapshot
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex:
+            snapshot = labSnapshots[selectedProvider] ?? .unavailable(selectedProvider)
         }
         // Picking a provider that isn't installed is a setup state, not a failure: say what to do
         // instead of showing the raw "executable not found" in warning amber.
@@ -316,6 +322,7 @@ final class AppModel {
                 self?.fetchAntigravityUsage()
                 self?.fetchDeepSeekUsage()
                 self?.fetchOpencodeGoUsage()
+                self?.fetchLabUsage()
             }
         }
         Task.detached(priority: .utility) { [weak self] in
@@ -327,6 +334,7 @@ final class AppModel {
         fetchAntigravityUsage()
         fetchDeepSeekUsage()
         fetchOpencodeGoUsage()
+        fetchLabUsage()
         scanLifetime()
         restartRotation()
         lifetimeTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
@@ -352,6 +360,7 @@ final class AppModel {
         case .antigravity: fetchAntigravityUsage(force: true)
         case .deepseek: fetchDeepSeekUsage()
         case .opencodeGo: fetchOpencodeGoUsage()
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex: fetchLabUsage()
         }
     }
 
@@ -364,6 +373,7 @@ final class AppModel {
             fetchAntigravityUsage()
             fetchDeepSeekUsage()
             fetchOpencodeGoUsage()
+            fetchLabUsage()
         }
     }
     func selectProvider(_ provider: UsageProviderID) {
@@ -384,6 +394,7 @@ final class AppModel {
         case .antigravity: fetchAntigravityUsage()
         case .deepseek: fetchDeepSeekUsage()
         case .opencodeGo: fetchOpencodeGoUsage()
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex: fetchLabUsage()
         }
     }
 
@@ -403,6 +414,7 @@ final class AppModel {
             fetchAntigravityUsage()
             fetchDeepSeekUsage()
             fetchOpencodeGoUsage()
+            fetchLabUsage()
         }
     }
 
@@ -503,6 +515,14 @@ final class AppModel {
         guard !isPaused, isPolled(.opencodeGo) else { return }
         Task { [opencodeGoProvider] in
             self.opencodeGoSnapshot = await opencodeGoProvider.fetch()
+        }
+    }
+
+    /// One request fills all four Maxios Lab accounts, so it runs whenever any of them is polled.
+    func fetchLabUsage() {
+        guard !isPaused, UsageProviderID.maxiosLab.contains(where: { isPolled($0) }) else { return }
+        Task { [labProvider] in
+            self.labSnapshots = await labProvider.fetch()
         }
     }
 

@@ -10,10 +10,9 @@ final class Updater {
     private let controller: SPUStandardUpdaterController?
 
     private init() {
-        controller = Bundle.main.bundleIdentifier != nil
-            ? SPUStandardUpdaterController(startingUpdater: true,
-                                           updaterDelegate: nil, userDriverDelegate: nil)
-            : nil
+        // Maxios Lab build: Sparkle is off. The upstream feed would replace this build with the
+        // official release and drop the Maxios Lab accounts.
+        controller = nil
     }
 
     /// Force initialization (starts the background updater).

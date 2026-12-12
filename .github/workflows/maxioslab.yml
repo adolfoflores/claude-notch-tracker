@@ -1,0 +1,26 @@
+# Build de Maxios Lab: compila "Claude Notch.app" con firma ad-hoc y lo deja como artefacto.
+# Se corre a mano (Actions → maxioslab → Run workflow) o con `gh workflow run maxioslab.yml`.
+name: maxioslab
+on:
+  workflow_dispatch:
+  push:
+    branches: [maxioslab]
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          swift --version
+      - name: Pruebas
+        run: swift test
+      - name: App
+        run: SIGN_ID=- ALLOW_ADHOC=1 bash scripts/make-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeNotch-maxioslab
+          path: dist/ClaudeNotch.zip
+          retention-days: 30

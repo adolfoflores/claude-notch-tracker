@@ -2,9 +2,9 @@ import SwiftUI
 import ServiceManagement
 
 enum AppInfo {
-    static let version = "0.4.4"
+    static let version = "0.4.4-lab"
     static let tagline = "AI usage at a glance"
-    static let repository = URL(string: "https://github.com/stevemcqueenz/claude-notch-tracker")!
+    static let repository = URL(string: "https://github.com/adolfoflores/claude-notch-tracker")!
 }
 
 /// Launch-at-login toggle (only effective when running as a bundled .app).

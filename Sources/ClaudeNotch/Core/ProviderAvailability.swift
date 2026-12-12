@@ -36,10 +36,13 @@ enum ProviderAvailability {
 
     private static func detect(_ provider: UsageProviderID) -> Bool {
         switch provider {
-        // Claude is the app's reason for existing and degrades on its own (live limits, then the
-        // terminal feed, then a log estimate), so it is always offered.
-        case .claude: true
-        case .codex: CodexPaths.executable() != nil
+        // Served by the home server; a failed read says so on the card instead of hiding it.
+        case .labUltra, .labSecundaria, .labTemporal, .labCodex: true
+        // Maxios Lab build: this Mac's own Claude and Codex are already among the server's accounts,
+        // so they stay out of the icon-click cycle and rotation (and out of the Keychain, which
+        // an ad-hoc signed build would prompt for again on every update). Both remain in the
+        // Provider menu for a manual look.
+        case .claude, .codex: false
         // Either half is enough: the CLI alone gives quota rings, and local stores alone still
         // fill the chart and tiles when `agy` is missing.
         // A bare ~/.gemini dir (e.g. left by the Gemini CLI) is not Antigravity: require

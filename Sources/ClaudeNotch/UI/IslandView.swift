@@ -68,7 +68,8 @@ struct IslandView: View {
     @MainActor private static func mark(for provider: UsageProviderID) -> NSImage? {
         switch provider {
         case .claude: nil               // Claude draws an animated avatar instead of a mark.
-        case .codex: codexIcon
+        case .codex, .labCodex: codexIcon
+        case .labUltra, .labSecundaria, .labTemporal: nil   // SF Symbol, one per account
         case .antigravity: antigravityIcon
         case .deepseek: deepseekIcon
         case .opencodeGo: opencodegoIcon
@@ -112,6 +113,7 @@ struct IslandView: View {
                     // Undetected providers stay listed and selectable: hiding them would make the
                     // feature invisible to anyone who installs the tool later.
                     let name = ProviderAvailability.isAvailable(provider)
+                        || provider == .claude || provider == .codex
                         ? provider.displayName
                         : "\(provider.displayName) (not detected)"
                     if model.selectedProvider == provider {
@@ -159,7 +161,6 @@ struct IslandView: View {
         }
         Button((LoginItem.isEnabled ? "✓ " : "") + "Launch at Login") { LoginItem.toggle() }
         Divider()
-        Button("Check for Updates…") { Updater.shared.checkForUpdates() }
         Button("GitHub Repository…") { NSWorkspace.shared.open(AppInfo.repository) }
         Divider()
         Button("Claude Notch v\(AppInfo.version) — \(AppInfo.tagline)") {}.disabled(true)

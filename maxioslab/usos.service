@@ -1,0 +1,11 @@
+[Unit]
+Description=Uso de las cuentas de Claude y Codex para el notch de la Mac (127.0.0.1:8091)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/repos/claude-notch-tracker/maxioslab/usos.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

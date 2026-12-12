@@ -8,10 +8,11 @@ import Testing
 @MainActor
 @Suite struct ProviderAvailabilityTests {
     @Test func claudeIsAlwaysOffered() {
-        // Claude degrades on its own (live limits, terminal feed, log estimate), so it must never
-        // drop out of the cycle and leave the island with nothing to show.
-        #expect(ProviderAvailability.isAvailable(.claude))
-        #expect(ProviderAvailability.available().contains(.claude))
+        // Maxios Lab build: the server's accounts are always offered, so the island always has
+        // something to show; this Mac's own Claude stays out of the cycle.
+        #expect(ProviderAvailability.isAvailable(.labUltra))
+        #expect(ProviderAvailability.available().first == .labUltra)
+        #expect(!ProviderAvailability.isAvailable(.claude))
     }
 
     @Test func availabilityKeepsMenuOrder() {
