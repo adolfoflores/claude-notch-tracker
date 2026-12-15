@@ -674,21 +674,6 @@ struct IslandView: View {
         return (short ?? s.limits.first { !isWeekAll($0) }, s.limits.first(where: isWeekAll))
     }
 
-    /// From 85 % a limit is close enough that when it frees up matters more than the percent.
-    private func labUrgent(_ s: ProviderUsageSnapshot) -> UsageLimitMetric? {
-        s.limits.filter { ($0.usedFraction ?? 0) >= 0.85 && $0.resetsAt != nil }
-            .max { ($0.usedFraction ?? 0) < ($1.usedFraction ?? 0) }
-    }
-
-    /// "2h10" / "45m" / "3d" — short enough for a chip.
-    private func labCountdown(_ date: Date, now: Date) -> String {
-        let s = max(0, Int(date.timeIntervalSince(now)))
-        let d = s / 86_400, h = (s % 86_400) / 3600, m = (s % 3600) / 60
-        if d > 0 { return "\(d)d\(h > 0 ? "\(h)h" : "")" }
-        if h > 0 { return "\(h)h\(String(format: "%02d", m))" }
-        return "\(m)m"
-    }
-
     /// Hover text: every limit with its percent and when it resets.
     private func labTooltip(_ p: UsageProviderID, _ s: ProviderUsageSnapshot) -> String {
         var lines = [p.labShortName + (s.planName.map { " · \($0)" } ?? "")]
@@ -705,28 +690,17 @@ struct IslandView: View {
         let used = labHeadline(s)
         let rings = labRings(s)
         let open = expanded && model.selectedProvider == p
-        return TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            HStack(spacing: 4) {
-                ZStack {
-                    LabDualRing(outer: rings.outer?.usedFraction, inner: rings.inner?.usedFraction,
-                                color: labColor)
-                    labIcon(p, size: 6)
-                }
-                .frame(width: 17, height: 17)
-                if let urgent = labUrgent(s), let reset = urgent.resetsAt {
-                    HStack(spacing: 1) {
-                        Image(systemName: "timer").font(.system(size: 8, weight: .bold))
-                        Text(labCountdown(reset, now: timeline.date))
-                            .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                    }
-                    .foregroundStyle(color(.critical)).lineLimit(1).fixedSize()
-                } else {
-                    Text(used.map(Fmt.pct) ?? "—")
-                        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(used.map(labColor) ?? .white.opacity(0.4))
-                        .lineLimit(1).fixedSize()
-                }
+        return HStack(spacing: 4) {
+            ZStack {
+                LabDualRing(outer: rings.outer?.usedFraction, inner: rings.inner?.usedFraction,
+                            color: labColor)
+                labIcon(p, size: 6)
             }
+            .frame(width: 17, height: 17)
+            Text(used.map(Fmt.pct) ?? "—")
+                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(used.map(labColor) ?? .white.opacity(0.4))
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 7)
@@ -742,7 +716,7 @@ struct IslandView: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// Green until 60 %, amber to 85 %, red past it: a chip has no ring, so the colour carries it.
+    /// Green below 60 %, amber below 85 %, red from 85 %.
     private func labColor(_ used: Double) -> Color {
         used >= 0.85 ? color(.critical) : used >= 0.6 ? color(.warn) : color(.ok)
     }
