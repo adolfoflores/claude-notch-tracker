@@ -80,6 +80,14 @@ final class AppModel {
     /// Conversation titles (sessionId → sidebar name), accumulated as logs are parsed.
     private var titlesBySession: [String: String] = [:]
     private var lastReingest = Date.distantPast
+    /// This Mac's Claude Code logs feed only the local Claude card, and a long history runs to
+    /// gigabytes, so they are read only while that card is polled.
+    private var localLogsActive = false
+    private var lifetimeTask: Task<Void, Never>?
+    /// Files waiting to be parsed, and whether a parse is running: one at a time, so a slow first
+    /// read can't pile up repeats of itself.
+    private var pendingIngest = Set<URL>()
+    private var isIngesting = false
 
     // MARK: display values (prefer live limits, then terminal feed, then estimate)
 
@@ -304,10 +312,9 @@ final class AppModel {
         }
         readPlanLimits()
         watcher = LogWatcher { [weak self] urls in
-            guard let self, !self.isPaused else { return }
+            guard let self, self.localLogsActive, !self.isPaused else { return }
             Task { await self.ingest(urls) }
         }
-        watcher?.start()
         ticker = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -325,30 +332,50 @@ final class AppModel {
                 self?.fetchLabUsage()
             }
         }
-        Task.detached(priority: .utility) { [weak self] in
-            let files = ClaudePaths.recentLogFiles(within: 2)   // recursive walk stays off-main
-            await self?.ingest(files)
-        }
+        syncLocalLogs()
         fetchLimits()
         fetchCodexUsage()
         fetchAntigravityUsage()
         fetchDeepSeekUsage()
         fetchOpencodeGoUsage()
         fetchLabUsage()
-        scanLifetime()
         restartRotation()
         lifetimeTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.scanLifetime() }
         }
     }
 
-    /// Total all-time tokens + cost, scanned off-main so the (potentially many-GB) sweep never
-    /// blocks the UI.
-    private func scanLifetime() {
-        Task { [lifetimeScanner] in
-            let totals = await lifetimeScanner.scan()
-            self.lifetime = totals
+    /// Start or stop reading the local logs to match whether the local Claude card is polled.
+    private func syncLocalLogs() {
+        let wanted = isPolled(.claude)
+        guard wanted != localLogsActive else { return }
+        localLogsActive = wanted
+        if wanted {
+            watcher?.start()
+            lastReingest = .distantPast
+            reingestChangedFiles()
+            scanLifetime()
+        } else {
+            watcher?.stop()
+            cancelLifetimeScan()
         }
+    }
+
+    /// Total all-time tokens + cost, scanned off-main so the (potentially many-GB) sweep never
+    /// blocks the UI. Skipped while the previous scan is still going.
+    private func scanLifetime() {
+        guard localLogsActive, !isPaused, lifetimeTask == nil else { return }
+        lifetimeTask = Task { [lifetimeScanner] in
+            let totals = await lifetimeScanner.scan()
+            guard !Task.isCancelled else { return }   // whoever cancelled already cleared the task
+            if let totals { self.lifetime = totals }
+            self.lifetimeTask = nil
+        }
+    }
+
+    private func cancelLifetimeScan() {
+        lifetimeTask?.cancel()
+        lifetimeTask = nil
     }
 
     /// Menu action: refetch the selected provider immediately and recompute local state.
@@ -366,8 +393,11 @@ final class AppModel {
 
     func togglePause() {
         isPaused.toggle()
-        if !isPaused {
+        if isPaused {
+            cancelLifetimeScan()
+        } else {
             refresh()
+            scanLifetime()
             fetchLimits()
             fetchCodexUsage()
             fetchAntigravityUsage()
@@ -386,6 +416,7 @@ final class AppModel {
     /// saved provider is still the one the user picked.
     private func show(_ provider: UsageProviderID) {
         selectedProvider = provider
+        syncLocalLogs()
         // Rotating providers are already polled in the background; this is only for the rest.
         guard !isRotating else { return }
         switch provider {
@@ -407,6 +438,7 @@ final class AppModel {
         rotationInterval = seconds
         UserDefaults.standard.set(seconds, forKey: "rotationInterval")
         restartRotation()
+        syncLocalLogs()
         // Bring every rotating provider up to date now, rather than one poll after it appears.
         if isRotating {
             fetchLimits()
@@ -579,7 +611,22 @@ final class AppModel {
         }
     }
 
+    /// Parse `files`, or hand them to the parse already running.
     private func ingest(_ files: [URL]) async {
+        pendingIngest.formUnion(files)
+        guard !isIngesting else { return }
+        isIngesting = true
+        defer { isIngesting = false }
+        while !pendingIngest.isEmpty {
+            let batch = Array(pendingIngest)
+            pendingIngest.removeAll()
+            await ingestBatch(batch)
+        }
+    }
+
+    private func ingestBatch(_ files: [URL]) async {
+        // Stamped before reading, so bytes appended during the parse count as a change next time.
+        let mtimes = files.map { ($0, Self.mtime($0)) }
         let requests = files.map { (url: $0, offset: parsedOffsets[$0] ?? 0) }
         let results = await loader.parse(requests)
         for r in results {
@@ -589,13 +636,14 @@ final class AppModel {
             parsedOffsets[r.url] = r.newOffset
             for (sid, title) in r.titles { titlesBySession[sid] = title }
         }
-        for url in files { parsedMTimes[url] = Self.mtime(url) }
+        for (url, date) in mtimes { parsedMTimes[url] = date }
         refresh()
     }
 
     /// Fires every 5s: re-read any grown log files (freshness safety net that doesn't depend on
     /// the FSEvents watcher), then recompute the snapshot.
     private func tick() {
+        guard localLogsActive else { return }
         reingestChangedFiles()
         refresh()
     }
@@ -604,7 +652,8 @@ final class AppModel {
     /// token/cost stay fresh even if the FSEvents watcher misses an append (e.g. after a launch
     /// with no prior same-day activity). Throttled and mtime-gated so unchanged files are skipped.
     private func reingestChangedFiles() {
-        guard !isPaused, Date().timeIntervalSince(lastReingest) >= 10 else { return }
+        guard localLogsActive, !isPaused, !isIngesting,
+              Date().timeIntervalSince(lastReingest) >= 10 else { return }
         lastReingest = Date()   // stamped up-front so overlapping sweeps can't stack
         let known = parsedMTimes
         Task.detached(priority: .utility) { [weak self] in
