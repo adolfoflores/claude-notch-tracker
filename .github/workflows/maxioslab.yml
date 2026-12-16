@@ -3,17 +3,21 @@
 name: maxioslab
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Máquina (macos-26 o macos-15); cambiarla si GitHub no tiene libres
+        default: macos-26
   push:
     branches: [maxioslab]
 jobs:
   app:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           swift --version
       - name: Pruebas
         run: swift test
